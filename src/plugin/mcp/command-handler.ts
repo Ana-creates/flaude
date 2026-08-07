@@ -115,6 +115,38 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
   // real, editable layers landed (never a screenshot).
   insert_screen: (params) => insertScreen(params.doc),
 
+  // DSL NODE GEOMETRY. For every node in a built screen that carries a
+  // "flaude:dslId" (i.e. was placed by the schema applier), report its
+  // vertical extent RELATIVE TO THE SCREEN FRAME's top. The server intersects
+  // these bands with a pixel-diff's worst-bands to name the failing DSL node
+  // ids in a FAIL verdict — turning "band 3 differs" into "fix `hero-title`".
+  // Additive and read-only: inert unless the connected server calls it.
+  screen_geometry: async (params) => {
+    const nodeId = params.nodeId as string;
+    if (!nodeId) throw new Error('`nodeId` is required');
+    const root = await figma.getNodeByIdAsync(nodeId);
+    if (!root || !('absoluteTransform' in root)) {
+      throw new Error(`Node not found or not a scene node: ${nodeId}`);
+    }
+    const frame = root as FrameNode;
+    const frameY = frame.absoluteTransform[1][2];
+    const nodes: Array<{ dslId: string; name: string; absY: number; height: number }> = [];
+    const visit = (n: SceneNode) => {
+      const dslId = n.getPluginData('flaude:dslId');
+      if (dslId) {
+        nodes.push({
+          dslId,
+          name: n.name,
+          absY: Math.round(n.absoluteTransform[1][2] - frameY),
+          height: Math.round(n.height),
+        });
+      }
+      if ('children' in n) for (const c of n.children) visit(c);
+    };
+    visit(frame);
+    return { nodeId, frameHeight: Math.round(frame.height), nodes };
+  },
+
   // REVIEW GATE. Clears the `built-without-review` lint for one (ref, built)
   // pair. The review orchestration calls this ONLY after the visual reviewer
   // has run and its fixes were applied (or it returned MATCH) — never on a bare
