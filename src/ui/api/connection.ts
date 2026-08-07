@@ -1,4 +1,5 @@
 import type { License } from '../../shared/types';
+import { MCP_HOST } from '../mcp/host';
 
 /**
  * The strings a Pro user pastes into Claude, derived in ONE place.
@@ -14,17 +15,17 @@ import type { License } from '../../shared/types';
  */
 export function hostedSseUrl(license: License | null): string {
   if (license?.mcpToken) {
-    return `https://flaude-pro-mcp.fly.dev/sse?token=${encodeURIComponent(license.mcpToken)}`;
+    return `https://${MCP_HOST}/sse?token=${encodeURIComponent(license.mcpToken)}`;
   }
   if (license?.email) {
-    return `https://flaude-pro-mcp.fly.dev/sse?email=${encodeURIComponent(license.email)}`;
+    return `https://${MCP_HOST}/sse?email=${encodeURIComponent(license.email)}`;
   }
-  return 'https://flaude-pro-mcp.fly.dev/sse?email=<your-email>';
+  return `https://${MCP_HOST}/sse?email=<your-email>`;
 }
 
 export function cliCommandFor(license: License | null): string {
   if (license?.mcpToken) {
-    return `claude mcp add flaude --transport sse https://flaude-pro-mcp.fly.dev/sse --header "Authorization: Bearer ${license.mcpToken}"`;
+    return `claude mcp add flaude --transport sse https://${MCP_HOST}/sse --header "Authorization: Bearer ${license.mcpToken}"`;
   }
   return `claude mcp add flaude --transport sse ${hostedSseUrl(license)}`;
 }

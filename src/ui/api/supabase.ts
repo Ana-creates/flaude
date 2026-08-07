@@ -4,6 +4,8 @@
  *   - `Subscription` / `User` / `Order` tables (Pro subscriptions, managed by flaude-website / Prisma)
  */
 
+import { MCP_HOST } from '../mcp/host';
+
 const SUPABASE_URL = 'https://tmuevunmxwmrmluxzayd.supabase.co';
 const SUPABASE_ANON_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRtdWV2dW5teHdtcm1sdXh6YXlkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzU0ODQ3NzAsImV4cCI6MjA5MTA2MDc3MH0.orAhD15AB3F-Xub2on7kJNiBMdjyJKtWB6LBIS8lMjI';
@@ -228,7 +230,7 @@ export async function activateProSubscription(email: string): Promise<{
 export async function fetchMcpToken(email: string): Promise<string | undefined> {
   try {
     const res = await fetch(
-      `https://flaude-pro-mcp.fly.dev/my-token?email=${encodeURIComponent(email.toLowerCase().trim())}`,
+      `https://${MCP_HOST}/my-token?email=${encodeURIComponent(email.toLowerCase().trim())}`,
       { signal: AbortSignal.timeout(10000) }
     );
     if (!res.ok) return undefined;

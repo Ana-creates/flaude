@@ -12,9 +12,10 @@
 
 import { emit, on } from '@create-figma-plugin/utilities';
 import type { License } from '../../shared/types';
+import { MCP_HOST } from './host';
 
 const LOCAL_WS_URL = 'ws://localhost:9876';
-const HOSTED_WS_URL = 'wss://flaude-pro-mcp.fly.dev/plugin';
+const HOSTED_WS_URL = `wss://${MCP_HOST}/plugin`;
 const RECONNECT_INTERVAL = 3000;
 /**
  * Retry ceiling, in milliseconds between attempts.
