@@ -922,6 +922,12 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
     const node = await figma.getNodeByIdAsync(nodeId);
     if (!node) throw new Error(`Node not found: ${nodeId}`);
     const page = figma.currentPage;
+    // Figma's dynamic-page API refuses `page.children` on a page that has not
+    // been loaded, and the node we were handed may live on a page the user
+    // never visited in this session. Without this the gate dies with a raw
+    // "Cannot access property `children`" from deep inside the API — on a
+    // brand-new file, i.e. exactly the first thing a new user does.
+    await page.loadAsync();
     const pageHasRefFrames = page.children.some((n) => n.name.startsWith('REF /'));
     const findings = runStructuralLint(node, pageHasRefFrames);
     if (findings.length > 0) {

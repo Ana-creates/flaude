@@ -895,6 +895,39 @@ export function runStructuralLint(root: BaseNode, pageHasRefFrames: boolean): Li
         }
       }
 
+      // 7b. Text that runs off its container.
+      //
+      // Building type from a measurement means setting a font size and a
+      // string, but NOT a width — so a line that wrapped in the reference runs
+      // straight off the screen in the build. It is invisible in the numbers
+      // (the diff barely moves) and obvious to a human, which is the worst
+      // combination: the agent declares PASS and ships a screen with the
+      // sentence cut in half.
+      //
+      // Mechanical to detect: WIDTH_AND_HEIGHT text has no wrap point, so if
+      // its right edge passes its container's, it is overflowing. Fix is
+      // always the same — give it the measured width and let it wrap.
+      if (node.type === 'TEXT' && !isInsideInstance(node)) {
+        const t = sceneNode as TextNode;
+        if (t.textAutoResize === 'WIDTH_AND_HEIGHT') {
+          const parent = t.parent;
+          if (parent && 'width' in parent && 'absoluteBoundingBox' in parent) {
+            const pw = (parent as FrameNode).width;
+            const overflow = t.x + t.width - pw;
+            // 2px of tolerance: a glyph's advance width can legitimately kiss
+            // the edge without being a defect.
+            if (overflow > 2) {
+              findings.push({
+                rule: 'text-overflows-container',
+                nodeId: t.id,
+                nodeName: t.name,
+                message: `Text "${t.name}" runs ${Math.round(overflow)}px past the right edge of its container (${Math.round(t.x + t.width)} vs ${Math.round(pw)}) because it has no wrap width — auto-resize is WIDTH_AND_HEIGHT, so it grows instead of wrapping and the sentence is cut off on screen. FIX: t.resize(<measured width>, t.height); t.textAutoResize = "HEIGHT". Use the width measure_element reported for this text block; never hand-place a "\\n" to fake the wrap, that breaks at a different word than the reference.`,
+              });
+            }
+          }
+        }
+      }
+
       // 8. Row cross-axis misalignment: an icon-like item and an adjacent,
       //    similar-height item that share a horizontal band but whose
       //    vertical CENTERS don't line up — the "leading icon / label /
@@ -1215,7 +1248,23 @@ export function runStructuralLint(root: BaseNode, pageHasRefFrames: boolean): Li
 function checkNearDuplicateIconMasters(): LintFinding[] {
   const byRoot = new Map<string, Array<{ concept: string; id: string }>>();
   for (const page of figma.root.children) {
-    for (const node of page.children) {
+    // Under Figma's dynamic-page API, `page.children` THROWS on any page the
+    // user has not visited this session. This rule scans every page for
+    // duplicate icon masters, so on a file with more than one page it reliably
+    // hit an unloaded one and took the whole lint down with a raw
+    // "Cannot access property `children`" — which surfaced to the user as
+    // review_screen being completely broken, not as one rule being skipped.
+    //
+    // A lint rule must never be able to fail the gate it belongs to. Skipping
+    // an unloaded page loses at most a cross-page duplicate; crashing loses
+    // every rule.
+    let children: readonly SceneNode[];
+    try {
+      children = page.children;
+    } catch {
+      continue;
+    }
+    for (const node of children) {
       if (node.type !== 'COMPONENT' || !node.name.includes(' · ')) continue;
       const concept = node.name.split(' · ')[0].trim();
       if (!concept || concept.includes('/')) continue;
