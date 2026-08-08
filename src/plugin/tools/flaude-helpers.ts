@@ -114,7 +114,43 @@ export interface FlaudeIconOptions {
   svg?: string;
   name?: string;
   size?: number;
-  color?: RGB;
+  /** RGB object OR a hex string ("#1A1A1A"). Hex is coerced. */
+  color?: RGB | string;
+  /** Render the glyph SOLID rather than outline — the "favourited"/"selected"
+   * state of heart, star, bookmark. Fills vector geometry only. */
+  filled?: boolean;
+}
+
+
+/**
+ * Accept a hex string wherever an RGB object is expected.
+ *
+ * The Figma API needs { r, g, b } in 0-1, but everyone writing UI code thinks in
+ * "#1A1A1A" — including the design measurements this plugin's own tools return,
+ * which report colours as hex. Passing that hex straight through produced
+ * `in set_fills: Property "fills" failed validation: Expected object, received
+ * string`, an error that names neither the argument nor the fix. Coercing is
+ * strictly better than rejecting: there is no ambiguity about what a caller
+ * means by "#1A1A1A".
+ */
+function toRGB(c: RGB | string | undefined): RGB | undefined {
+  if (c == null) return undefined;
+  if (typeof c !== 'string') return c;
+  const hex = c.trim().replace(/^#/, '');
+  const full =
+    hex.length === 3
+      ? hex.split('').map((ch) => ch + ch).join('')
+      : hex;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) {
+    throw new Error(
+      `color "${c}" is not a valid hex colour. Use "#RRGGBB" (or an { r, g, b } object with 0-1 channels).`
+    );
+  }
+  return {
+    r: parseInt(full.slice(0, 2), 16) / 255,
+    g: parseInt(full.slice(2, 4), 16) / 255,
+    b: parseInt(full.slice(4, 6), 16) / 255,
+  };
 }
 
 export interface FailedIconLookup {
@@ -185,13 +221,19 @@ export async function flaudeIcon(concept: string, opts: FlaudeIconOptions = {}):
     const svg = opts.svg ?? bundled?.svg;
     const name = opts.name ?? bundled?.name;
     if (!svg || !name) {
+      // Point at the tool that can actually ANSWER this. `resolve_icon` aliases
+      // typos onto real concepts AND falls back to ~2,000 Lucide icons, so it
+      // resolves nearly every name that reaches here; `get_core_icons` only
+      // lists the 54 bundled ones and cannot help with a genuinely new concept.
+      // Naming the wrong tool cost a real build an extra round trip.
       const message =
-        `"${concept}" is not a premade core icon and no { svg, name } was given. ` +
-        `Call get_core_icons (no filter) to see the ${Object.keys(CORE_ICONS).length} valid ` +
-        `concept names — it's most likely a typo (e.g. "x" → "close", ` +
-        `"message-circle" → "chat"). For a genuinely new concept, pass ` +
-        `flaude.icon("${concept}", { svg, name }) so it seeds as a reusable ` +
-        `component — do not hand-draw it with figma.createNodeFromSvg directly.`;
+        `"${concept}" is not one of the ${Object.keys(CORE_ICONS).length} bundled core icons. ` +
+        `FIX: call resolve_icon({ concepts: ["${concept}"] }) — it aliases typos ` +
+        `onto real concepts (e.g. "x" → "close") and otherwise returns a real ` +
+        `Lucide icon — then pass the result through as ` +
+        `flaude.icon("${concept}", { svg, name }). Batch every icon you need into ` +
+        `that ONE resolve_icon call. Never hand-draw a glyph with ` +
+        `figma.createNodeFromSvg.`;
       failedIconLookups.push({ concept, message });
       throw new Error(message);
     }
@@ -213,8 +255,9 @@ export async function flaudeIcon(concept: string, opts: FlaudeIconOptions = {}):
   const inst = master.createInstance();
   const size = opts.size ?? 24;
   resizeIconInstance(inst, size, size);
-  if (opts.color) {
-    const color = opts.color;
+  const coerced = toRGB(opts.color);
+  if (coerced) {
+    const color = coerced;
     // Recolor EVERY paint-bearing node in the subtree, not just direct
     // children. SVG-seeded icons (figma.createNodeFromSvg) nest their vectors
     // inside a wrapper frame/group, so a direct-children-only pass left those
@@ -227,6 +270,29 @@ export async function flaudeIcon(concept: string, opts: FlaudeIconOptions = {}):
       }
       if ('fills' in node && Array.isArray(node.fills) && node.fills.length > 0) {
         (node as GeometryMixin).fills = node.fills.map((f) => (f.type === 'SOLID' ? { ...f, color } : f));
+      }
+    }
+  }
+  // SOLID variant. An outline heart tinted black is still an outline, and the
+  // reference's "favourited" state is a FILLED heart — a real, visible
+  // difference with no way to ask for it. Hand-fixing it by painting every
+  // node with `fills` in the subtree produced a black SQUARE, because that
+  // also paints the instance's container frame.
+  //
+  // Doing it here is safe in a way caller-side code is not: only VECTOR
+  // geometry is filled, and its stroke is folded into the fill so the glyph
+  // gains weight instead of gaining an outline.
+  if (opts.filled) {
+    const color = coerced ?? { r: 0, g: 0, b: 0 };
+    for (const v of inst.findAll((n) => n.type === 'VECTOR') as VectorNode[]) {
+      try {
+        v.fills = [{ type: 'SOLID', color }];
+        v.strokes = [{ type: 'SOLID', color }];
+        // Keep a hairline stroke so thin outline glyphs read as solid rather
+        // than collapsing to their (often empty) interior path.
+        if (typeof v.strokeWeight === 'number' && v.strokeWeight < 1.5) v.strokeWeight = 1.5;
+      } catch {
+        /* a locked or exotic vector must not fail the whole icon */
       }
     }
   }
@@ -275,8 +341,9 @@ export interface FlaudeLogoOptions {
   brandColor?: string;
   /** Rendered width in px (height scales to preserve the logo's aspect ratio). */
   size?: number;
-  /** Explicit fill override (wins over brandColor) — e.g. white on a dark button. */
-  color?: RGB;
+  /** Explicit fill override (wins over brandColor) — e.g. white on a dark button.
+   * RGB object OR a hex string ("#FFFFFF"). Hex is coerced. */
+  color?: RGB | string;
   /** If true, do NOT apply the brand color — leave the glyph its default (black),
    * for cases where the surrounding UI sets the tint. */
   monochrome?: boolean;
@@ -338,7 +405,7 @@ export async function flaudeLogo(brand: string, opts: FlaudeLogoOptions = {}): P
 
   // Fill: explicit color wins; otherwise brand color unless monochrome.
   let fill: RGB | null = null;
-  if (opts.color) fill = opts.color;
+  if (opts.color) fill = toRGB(opts.color) ?? null;
   else if (!opts.monochrome) {
     const hex = opts.brandColor ?? bundled?.brandColor;
     if (hex) fill = hexToRgb(hex);
