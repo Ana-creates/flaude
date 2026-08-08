@@ -1195,7 +1195,56 @@ export function runStructuralLint(root: BaseNode, pageHasRefFrames: boolean): Li
   }
 
   visit(root, 0);
+  findings.push(...checkNearDuplicateIconMasters());
   return findings;
+}
+
+/**
+ * A file accumulating near-duplicate icon masters is a file where the agent
+ * invented concept names to dodge the ones that already existed.
+ *
+ * Observed in production: `check`, `check-circle`, `check-circle-filled`,
+ * `check-thick` and `kb-confirm-check` all in one file, plus eight chevrons
+ * including `chevron-right-thin2`. Every one passed `hand-drawn-icon`, because
+ * that rule only asks whether an icon IS a component — not whether its artwork
+ * is real, nor whether an identical concept already existed. The invented art
+ * was drawn from memory and rendered visibly wrong.
+ *
+ * File-level, so it runs once per lint rather than per node.
+ */
+function checkNearDuplicateIconMasters(): LintFinding[] {
+  const byRoot = new Map<string, Array<{ concept: string; id: string }>>();
+  for (const page of figma.root.children) {
+    for (const node of page.children) {
+      if (node.type !== 'COMPONENT' || !node.name.includes(' · ')) continue;
+      const concept = node.name.split(' · ')[0].trim();
+      if (!concept || concept.includes('/')) continue;
+      // Strip the qualifiers agents bolt on to fork an existing concept.
+      const rootName = concept
+        .replace(/^(ios|app|kb|ui)-/, '')
+        .replace(
+          /-(thin|thick|bold|light|filled|outline|circle|square|alt|small|large|solid)\d*$/g,
+          ''
+        )
+        .replace(/\d+$/, '');
+      if (rootName.length < 3) continue;
+      const list = byRoot.get(rootName) ?? [];
+      list.push({ concept, id: node.id });
+      byRoot.set(rootName, list);
+    }
+  }
+  const dupes: LintFinding[] = [];
+  for (const [rootName, variants] of byRoot) {
+    const names = [...new Set(variants.map((v) => v.concept))];
+    if (names.length < 3) continue;
+    dupes.push({
+      rule: 'near-duplicate-icon-masters',
+      nodeId: variants[0].id,
+      nodeName: variants[0].concept,
+      message: `This file has ${names.length} icon masters for one concept "${rootName}": ${names.join(', ')}. That is what inventing a new concept name to dodge an existing one looks like, and the extra masters are usually hand-drawn art that renders wrong. Call resolve_icon for the REAL concept name and artwork, reuse one master, delete the rest.`,
+    });
+  }
+  return dupes;
 }
 
 /** A rule's findings collapsed into one entry: advice once, nodes listed. */
