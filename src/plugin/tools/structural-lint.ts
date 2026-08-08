@@ -404,6 +404,33 @@ export function runStructuralLint(root: BaseNode, pageHasRefFrames: boolean): Li
         });
       }
 
+      // 1a-ii. INSTANCE RENDERS BIGGER THAN ITS OWN BOX. `instance.resize()`
+      //     changes the instance frame but does NOT scale its children, and
+      //     instances don't clip by default — so a 24x24 icon master resized to
+      //     12x12 still PAINTS at 24x24, on top of whatever is beside it, while
+      //     every reported node size looks perfect. Caught in production: stat-
+      //     card icons drawn over their own labels, which the pixel diff scored
+      //     as BETTER than the correct build because the overflow is only a few
+      //     hundred pixels. Only geometry sees this. Fix by rescale()-ing (which
+      //     scales the subtree) instead of resize(), or use the icon at its
+      //     natural size.
+      if (node.type === 'INSTANCE') {
+        const bounds = (node as InstanceNode).absoluteRenderBounds;
+        if (bounds && w > 0 && h > 0) {
+          const worst = Math.max(bounds.width / w, bounds.height / h);
+          // 1.35x tolerates legitimate shadow/blur bleed; a child that never
+          // scaled overflows far more (a 24-in-12 case is exactly 2x).
+          if (worst >= 1.35) {
+            findings.push({
+              rule: 'instance-renders-outside-its-bounds',
+              nodeId: sceneNode.id,
+              nodeName: sceneNode.name,
+              message: `Instance "${sceneNode.name}" reports ${Math.round(w)}x${Math.round(h)} but PAINTS ${Math.round(bounds.width)}x${Math.round(bounds.height)} (${worst.toFixed(1)}x oversized), so it visually overlaps its neighbours while its measured size looks correct. Cause: resize() on an instance does NOT scale its children. Fix: rescale(target / current) to scale the whole subtree, or place the instance at its master's natural size.`,
+            });
+          }
+        }
+      }
+
       // 1b. Glyph not centered in its button/circle. THE EYE SKIPS THIS; the
       //     geometry can't. For an icon-sized node sitting inside a button-like
       //     container (a circle, or a rounded square 32–104px), the glyph's

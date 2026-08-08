@@ -55,6 +55,36 @@ async function findIconComponent(concept: string): Promise<ComponentNode | null>
   return (matches.find((c) => c.name.startsWith(prefix)) as ComponentNode | undefined) ?? null;
 }
 
+/**
+ * Resize an icon INSTANCE so its ARTWORK actually changes size.
+ *
+ * `instance.resize()` changes the instance's own frame but does NOT scale or
+ * reflow its children. An icon master seeded from a 24x24 SVG therefore keeps
+ * a 24x24 inner frame after `inst.resize(12,12)`, and because instances do not
+ * clip by default it RENDERS at 24x24 — double size, overlapping whatever sits
+ * next to it. (Observed in production: stat-card icons rendering over their
+ * labels while every reported node size looked correct, which is exactly the
+ * kind of defect a bounding-box check cannot see.)
+ *
+ * `rescale()` scales the whole subtree, which is what "make this icon 12px"
+ * means. It only takes a uniform factor, so non-square targets rescale on the
+ * dominant axis and then adjust the frame.
+ */
+function resizeIconInstance(inst: InstanceNode, width: number, height: number): void {
+  const from = Math.max(inst.width, inst.height);
+  const to = Math.max(width, height);
+  if (from > 0 && to > 0 && Math.abs(from - to) > 0.01) {
+    // rescale() rejects factors that would produce a sub-pixel node.
+    const factor = to / from;
+    if (inst.width * factor >= 0.01 && inst.height * factor >= 0.01) {
+      inst.rescale(factor);
+    }
+  }
+  if (Math.abs(inst.width - width) > 0.01 || Math.abs(inst.height - height) > 0.01) {
+    inst.resize(width, height);
+  }
+}
+
 /** pluginData key holding the exact SVG a seeded icon master was built from,
  * so a later call can detect that the bundled art changed and self-heal it. */
 const ICON_STAMP_KEY = 'flaude:iconStamp';
@@ -182,7 +212,7 @@ export async function flaudeIcon(concept: string, opts: FlaudeIconOptions = {}):
 
   const inst = master.createInstance();
   const size = opts.size ?? 24;
-  inst.resize(size, size);
+  resizeIconInstance(inst, size, size);
   if (opts.color) {
     const color = opts.color;
     // Recolor EVERY paint-bearing node in the subtree, not just direct
@@ -304,7 +334,7 @@ export async function flaudeLogo(brand: string, opts: FlaudeLogoOptions = {}): P
   const inst = master.createInstance();
   const size = opts.size ?? 24;
   const aspect = master.width === 0 ? 1 : master.height / master.width;
-  inst.resize(size, Math.max(1, Math.round(size * aspect)));
+  resizeIconInstance(inst, size, Math.max(1, Math.round(size * aspect)));
 
   // Fill: explicit color wins; otherwise brand color unless monochrome.
   let fill: RGB | null = null;
