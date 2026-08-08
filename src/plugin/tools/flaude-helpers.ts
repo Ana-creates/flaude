@@ -760,17 +760,54 @@ async function seededComponent(id: string, label: string): Promise<ComponentNode
 }
 
 /** Idempotent status bar instance \u2014 never hand-draw signal/wifi/battery glyphs. */
-export async function flaudeStatusBar(): Promise<InstanceNode> {
-  const { componentIds } = await seedIosKit();
-  const master = await seededComponent(componentIds.statusBar, 'Status bar');
-  return master.createInstance();
+/**
+ * Recolour a kit instance for a dark screen.
+ *
+ * The bundled iOS kit ships LIGHT (black glyphs), because that is what the
+ * export captured. On a dark screen every caller therefore had to write the
+ * same findAll-and-repaint loop by hand — and the ones who forgot shipped an
+ * invisible status bar, which `measure_reference` calls out as the single
+ * largest fidelity error we have measured. A boolean is cheaper than a loop
+ * everyone has to remember to write.
+ */
+function themeKitInstance(inst: InstanceNode, theme: 'light' | 'dark'): InstanceNode {
+  if (theme !== 'dark') return inst;
+  const white: RGB = { r: 1, g: 1, b: 1 };
+  for (const node of [inst, ...inst.findAll(() => true)] as SceneNode[]) {
+    try {
+      if ('fills' in node && Array.isArray(node.fills) && node.fills.length > 0) {
+        (node as GeometryMixin).fills = node.fills.map((f) =>
+          f.type === 'SOLID' ? { ...f, color: white } : f
+        );
+      }
+      if ('strokes' in node && Array.isArray(node.strokes) && node.strokes.length > 0) {
+        (node as GeometryMixin).strokes = node.strokes.map((s) =>
+          s.type === 'SOLID' ? { ...s, color: white } : s
+        );
+      }
+    } catch {
+      /* one locked layer must not break the whole bar */
+    }
+  }
+  return inst;
 }
 
-/** Idempotent home indicator instance \u2014 never hand-draw the pill rectangle. */
-export async function flaudeHomeIndicator(): Promise<InstanceNode> {
+export interface KitOptions {
+  /** 'dark' repaints the kit's black glyphs white. Defaults to 'light'. */
+  theme?: 'light' | 'dark';
+}
+
+export async function flaudeStatusBar(opts: KitOptions = {}): Promise<InstanceNode> {
+  const { componentIds } = await seedIosKit();
+  const master = await seededComponent(componentIds.statusBar, 'Status bar');
+  return themeKitInstance(master.createInstance(), opts.theme ?? 'light');
+}
+
+/** Idempotent home indicator instance — never hand-draw the pill rectangle. */
+export async function flaudeHomeIndicator(opts: KitOptions = {}): Promise<InstanceNode> {
   const { componentIds } = await seedIosKit();
   const master = await seededComponent(componentIds.homeIndicator, 'Home indicator');
-  return master.createInstance();
+  return themeKitInstance(master.createInstance(), opts.theme ?? 'light');
 }
 
 // Real, full Apple keyboard (with Suggestion bar + Emoji/Mic row), bundled
