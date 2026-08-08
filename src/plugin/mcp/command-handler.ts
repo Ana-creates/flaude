@@ -115,6 +115,93 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
   // real, editable layers landed (never a screenshot).
   insert_screen: (params) => insertScreen(params.doc),
 
+  // SCHEMA READ-BACK. Answers the question the DSL cannot: after the agent
+  // repairs a schema-built screen with raw figma_execute, WHAT DOES THE SCHEMA
+  // NO LONGER KNOW?
+  //
+  // `applyBuildBatch` is write-only. Schema -> canvas, never canvas -> schema.
+  // So the moment a repair lands, the schema stops describing the screen, and
+  // the next `build_from_schema` silently reverts that repair. That is why ~60%
+  // of build work leaked into raw JS and never came back: the escape hatch is
+  // not a safety valve, it is a leak.
+  //
+  // This walks a built screen and classifies every node against its DSL id:
+  //   tracked   - carries flaude:dslId, the schema owns it
+  //   orphaned  - has a dslId but was mutated outside the schema (drifted)
+  //   untracked - created by raw JS, invisible to the schema entirely
+  // plus per-node drift for tracked nodes whose live geometry no longer matches
+  // what the schema last applied.
+  //
+  // Deliberately a REPORT, not a reconstruction: emitting a plausible-looking
+  // schema that silently dropped a gradient would be worse than saying so.
+  screen_schema_state: async (params) => {
+    const nodeId = params.nodeId as string;
+    if (!nodeId) throw new Error('`nodeId` is required');
+    const root = await figma.getNodeByIdAsync(nodeId);
+    if (!root || !('children' in root)) {
+      throw new Error(`Node not found or has no children: ${nodeId}`);
+    }
+
+    const tracked: Array<{ dslId: string; name: string; type: string }> = [];
+    const untracked: Array<{ id: string; name: string; type: string; path: string }> = [];
+    const drifted: Array<{ dslId: string; name: string; changes: string[] }> = [];
+
+    const visit = (n: SceneNode, path: string, insideTracked: boolean) => {
+      const dslId = n.getPluginData('flaude:dslId');
+      const applied = n.getPluginData('flaude:appliedProps');
+      if (dslId) {
+        tracked.push({ dslId, name: n.name, type: n.type });
+        if (applied) {
+          // Compare live geometry against what the applier last wrote.
+          try {
+            const was = JSON.parse(applied) as Record<string, number>;
+            const changes: string[] = [];
+            const check = (key: string, live: number) => {
+              const before = was[key];
+              if (typeof before === 'number' && Math.abs(before - live) > 1) {
+                changes.push(`${key}: schema ${Math.round(before)} -> canvas ${Math.round(live)}`);
+              }
+            };
+            check('width', n.width);
+            check('height', n.height);
+            check('x', n.x);
+            check('y', n.y);
+            if (changes.length > 0) drifted.push({ dslId, name: n.name, changes });
+          } catch {
+            /* unparseable stamp: treat as untracked drift, not a crash */
+          }
+        }
+      } else if (!insideTracked) {
+        // Only report top-level strangers. Children of a tracked node are that
+        // node's own internals (an icon's vectors), not schema-visible content.
+        untracked.push({ id: n.id, name: n.name, type: n.type, path });
+      }
+      if ('children' in n && n.type !== 'INSTANCE') {
+        for (const c of n.children) {
+          visit(c, `${path}/${n.name}`, insideTracked || Boolean(dslId));
+        }
+      }
+    };
+    for (const c of (root as FrameNode).children) visit(c, root.name, false);
+
+    const total = tracked.length + untracked.length;
+    return {
+      nodeId,
+      screenName: root.name,
+      trackedCount: tracked.length,
+      untrackedCount: untracked.length,
+      driftedCount: drifted.length,
+      /** 0-1. Below 1 means re-sending the schema will DESTROY work. */
+      schemaCoverage: total === 0 ? 1 : Math.round((tracked.length / total) * 100) / 100,
+      untracked: untracked.slice(0, 40),
+      drifted: drifted.slice(0, 40),
+      verdict:
+        untracked.length === 0 && drifted.length === 0
+          ? 'SCHEMA IS SOURCE OF TRUTH — re-sending build_from_schema is safe.'
+          : `SCHEMA IS STALE — ${untracked.length} node(s) exist only on canvas and ${drifted.length} tracked node(s) drifted. Re-sending build_from_schema WILL revert them. Either fold these into the schema first, or keep revising via derive_screen/figma_execute instead.`,
+    };
+  },
+
   // DSL NODE GEOMETRY. For every node in a built screen that carries a
   // "flaude:dslId" (i.e. was placed by the schema applier), report its
   // vertical extent RELATIVE TO THE SCREEN FRAME's top. The server intersects

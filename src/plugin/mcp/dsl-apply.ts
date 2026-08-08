@@ -153,6 +153,8 @@ function applyImageAspect(node: RectangleNode, p: any) {
 /* ------------------------------------------------------------------ */
 
 const PD_ID = "flaude:dslId";
+/** Geometry the applier last wrote, so drift from later raw edits is visible. */
+const PD_APPLIED = "flaude:appliedProps";
 const PD_SCREEN = "flaude:screenId";
 
 function screenFrame(screenId: string): FrameNode | null {
@@ -444,6 +446,26 @@ async function upsertNode(
         vertical:   va === "top" ? "MIN" : va === "bottom" ? "MAX" : "CENTER",
       };
     }
+  }
+  // Stamp the geometry the schema just produced. The applier is write-only —
+  // there is no canvas->schema path — so once the agent repairs a node with raw
+  // figma_execute nothing knows the schema has gone stale, and the next
+  // build_from_schema silently reverts that repair. This stamp is the reference
+  // point `screen_schema_state` diffs against, to catch the drift BEFORE a
+  // rebuild destroys work.
+  try {
+    const s = node as SceneNode;
+    s.setPluginData(
+      PD_APPLIED,
+      JSON.stringify({
+        width: Math.round(s.width),
+        height: Math.round(s.height),
+        x: Math.round(s.x),
+        y: Math.round(s.y),
+      })
+    );
+  } catch {
+    /* diagnostic only; never fail a build over it */
   }
   } catch (e) {
     // Roll back a partially-created node so a failed op can never orphan junk
