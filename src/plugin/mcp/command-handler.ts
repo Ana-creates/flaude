@@ -134,6 +134,64 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
   //
   // Deliberately a REPORT, not a reconstruction: emitting a plausible-looking
   // schema that silently dropped a gradient would be worse than saying so.
+  // PLACE CROPPED IMAGERY. Receives raw PNG bytes cut server-side out of the
+  // reference and turns them into real Figma image fills.
+  //
+  // The bytes arrive here directly from the server and are NEVER returned to the
+  // model: a single 130x125 crop is ~40KB, which would be ~14k tokens of base64
+  // the agent cannot read anyway. Piping them plugin-side makes cropping a real
+  // photo CHEAPER than describing it.
+  //
+  // Exists because the image policy ("crop genuine content imagery, never UI
+  // chrome") had no tool behind it, so photos became flat rectangles — measured
+  // as two ~25% pixel-diff bands that no iteration could remove.
+  place_crops: async (params) => {
+    const crops = (params.crops ?? []) as Array<{
+      name: string;
+      base64: string;
+      w: number;
+      h: number;
+      parentNodeId?: string;
+      targetNodeId?: string;
+      cornerRadius?: number;
+    }>;
+    if (!Array.isArray(crops) || crops.length === 0) {
+      throw new Error('`crops` must be a non-empty array');
+    }
+    const out: Array<{ name: string; nodeId: string; mode: string }> = [];
+    for (const c of crops) {
+      const bytes = figma.base64Decode(c.base64);
+      const img = figma.createImage(bytes);
+      const paint: ImagePaint = { type: 'IMAGE', scaleMode: 'FILL', imageHash: img.hash };
+
+      // Replacing a placeholder in place keeps the caller's existing layout,
+      // constraints and parenting — far safer than deleting and re-creating.
+      if (c.targetNodeId) {
+        const target = await figma.getNodeByIdAsync(c.targetNodeId);
+        if (target && 'fills' in target) {
+          (target as GeometryMixin).fills = [paint];
+          out.push({ name: c.name, nodeId: target.id, mode: 'filled-existing' });
+          continue;
+        }
+      }
+
+      const rect = figma.createRectangle();
+      rect.name = c.name;
+      rect.resize(Math.max(1, c.w), Math.max(1, c.h));
+      rect.fills = [paint];
+      if (typeof c.cornerRadius === 'number') rect.cornerRadius = c.cornerRadius;
+      let parent: BaseNode | null = null;
+      if (c.parentNodeId) parent = await figma.getNodeByIdAsync(c.parentNodeId);
+      if (parent && 'appendChild' in parent) {
+        (parent as ChildrenMixin).appendChild(rect);
+      } else {
+        figma.currentPage.appendChild(rect);
+      }
+      out.push({ name: c.name, nodeId: rect.id, mode: 'created' });
+    }
+    return { placed: out.length, nodes: out };
+  },
+
   screen_schema_state: async (params) => {
     const nodeId = params.nodeId as string;
     if (!nodeId) throw new Error('`nodeId` is required');
