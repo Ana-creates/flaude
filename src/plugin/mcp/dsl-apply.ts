@@ -447,26 +447,6 @@ async function upsertNode(
       };
     }
   }
-  // Stamp the geometry the schema just produced. The applier is write-only —
-  // there is no canvas->schema path — so once the agent repairs a node with raw
-  // figma_execute nothing knows the schema has gone stale, and the next
-  // build_from_schema silently reverts that repair. This stamp is the reference
-  // point `screen_schema_state` diffs against, to catch the drift BEFORE a
-  // rebuild destroys work.
-  try {
-    const s = node as SceneNode;
-    s.setPluginData(
-      PD_APPLIED,
-      JSON.stringify({
-        width: Math.round(s.width),
-        height: Math.round(s.height),
-        x: Math.round(s.x),
-        y: Math.round(s.y),
-      })
-    );
-  } catch {
-    /* diagnostic only; never fail a build over it */
-  }
   } catch (e) {
     // Roll back a partially-created node so a failed op can never orphan junk
     // onto the page. Only remove what THIS call created (not pre-existing nodes
@@ -559,6 +539,38 @@ const ackKey = (buildId: string) => `flaude:acked:${buildId}`;
 
 export const SCREEN_FRAME_MISSING = "SCREEN_FRAME_MISSING";
 
+/**
+ * Record the geometry the schema produced, once the build has fully settled.
+ *
+ * The applier is write-only: schema -> canvas, never canvas -> schema. So after
+ * the agent repairs a node with raw `figma_execute`, nothing knows the schema
+ * has gone stale, and the next `build_from_schema` silently reverts the repair.
+ * This stamp is the reference point `screen_schema_state` diffs against, to
+ * catch that drift BEFORE a rebuild destroys work.
+ *
+ * Must run at END OF BUILD, not per-op: auto-layout resizes a parent as each
+ * child lands, so mid-batch geometry is a construction artefact rather than the
+ * schema's intent — stamping it reports "drift" that never happened.
+ */
+function stampAppliedGeometry(screen: FrameNode): void {
+  try {
+    const tracked = screen.findAll((n) => !!n.getPluginData(PD_ID)) as SceneNode[];
+    for (const n of [screen as SceneNode, ...tracked]) {
+      n.setPluginData(
+        PD_APPLIED,
+        JSON.stringify({
+          width: Math.round(n.width),
+          height: Math.round(n.height),
+          x: Math.round(n.x),
+          y: Math.round(n.y),
+        })
+      );
+    }
+  } catch {
+    /* diagnostic only; never fail a build over it */
+  }
+}
+
 export async function applyBuildBatch(batch: BuildBatch): Promise<BatchAck> {
   const errors: BatchAck["errors"] = [];
   let applied = 0;
@@ -636,6 +648,7 @@ export async function applyBuildBatch(batch: BuildBatch): Promise<BatchAck> {
       // for the reviewer.
       positionChrome(ctx.screen);
       reserveBottomSafeArea(ctx.screen);
+      stampAppliedGeometry(ctx.screen);
       const map: Record<string, string> = {};
       ctx.screen.findAll((n) => !!n.getPluginData(PD_ID))
         .forEach((n) => { map[n.getPluginData(PD_ID)] = n.id; });

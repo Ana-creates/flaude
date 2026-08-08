@@ -146,7 +146,7 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
     const untracked: Array<{ id: string; name: string; type: string; path: string }> = [];
     const drifted: Array<{ dslId: string; name: string; changes: string[] }> = [];
 
-    const visit = (n: SceneNode, path: string, insideTracked: boolean) => {
+    const visit = (n: SceneNode, path: string) => {
       const dslId = n.getPluginData('flaude:dslId');
       const applied = n.getPluginData('flaude:appliedProps');
       if (dslId) {
@@ -156,7 +156,7 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
           try {
             const was = JSON.parse(applied) as Record<string, number>;
             const changes: string[] = [];
-            const check = (key: string, live: number) => {
+            const check = (key: 'width' | 'height' | 'x' | 'y', live: number) => {
               const before = was[key];
               if (typeof before === 'number' && Math.abs(before - live) > 1) {
                 changes.push(`${key}: schema ${Math.round(before)} -> canvas ${Math.round(live)}`);
@@ -168,21 +168,24 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
             check('y', n.y);
             if (changes.length > 0) drifted.push({ dslId, name: n.name, changes });
           } catch {
-            /* unparseable stamp: treat as untracked drift, not a crash */
+            /* unparseable stamp: diagnostic only, never crash the audit */
           }
         }
-      } else if (!insideTracked) {
-        // Only report top-level strangers. Children of a tracked node are that
-        // node's own internals (an icon's vectors), not schema-visible content.
+      } else {
+        // Any unstamped node is invisible to the schema — INCLUDING one nested
+        // inside a tracked stack. That nesting is precisely the common case:
+        // the agent appends a repair into an existing schema-built container.
+        // Suppressing it (an earlier version of this code did) hid the exact
+        // leak this tool exists to find.
         untracked.push({ id: n.id, name: n.name, type: n.type, path });
       }
+      // Don't descend into instances or text: their children are internals of a
+      // component/glyph, not schema-authored content.
       if ('children' in n && n.type !== 'INSTANCE') {
-        for (const c of n.children) {
-          visit(c, `${path}/${n.name}`, insideTracked || Boolean(dslId));
-        }
+        for (const c of n.children) visit(c, `${path}/${n.name}`);
       }
     };
-    for (const c of (root as FrameNode).children) visit(c, root.name, false);
+    for (const c of (root as FrameNode).children) visit(c, root.name);
 
     const total = tracked.length + untracked.length;
     return {
@@ -191,14 +194,32 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
       trackedCount: tracked.length,
       untrackedCount: untracked.length,
       driftedCount: drifted.length,
-      /** 0-1. Below 1 means re-sending the schema will DESTROY work. */
+      /** 0-1. Fraction of nodes the schema can actually see. */
       schemaCoverage: total === 0 ? 1 : Math.round((tracked.length / total) * 100) / 100,
       untracked: untracked.slice(0, 40),
       drifted: drifted.slice(0, 40),
+      // Measured behaviour, not a guess (verified live against the applier):
+      //  - Untracked nodes SURVIVE a rebuild: upsert never removes children it
+      //    does not know about. They are invisible, not doomed.
+      //  - A repaired TRACKED node loses EVERY raw edit the moment the schema
+      //    diff touches it for ANY reason — upsert is declarative and re-asserts
+      //    all props. Changing one unrelated prop (padding) was enough to wipe a
+      //    hand-applied gradient and corner radius.
+      //  - An IDENTICAL re-send is a true no-op (diff is schema-vs-schema), so
+      //    the danger is the next REVISION, not the next build.
       verdict:
         untracked.length === 0 && drifted.length === 0
-          ? 'SCHEMA IS SOURCE OF TRUTH — re-sending build_from_schema is safe.'
-          : `SCHEMA IS STALE — ${untracked.length} node(s) exist only on canvas and ${drifted.length} tracked node(s) drifted. Re-sending build_from_schema WILL revert them. Either fold these into the schema first, or keep revising via derive_screen/figma_execute instead.`,
+          ? 'SCHEMA IS SOURCE OF TRUTH — it describes every node here; revise freely.'
+          : [
+              `SCHEMA IS PARTIAL — it describes ${tracked.length}/${total} nodes.`,
+              untracked.length > 0 &&
+                `${untracked.length} node(s) exist only on canvas. They will SURVIVE a rebuild but the schema cannot see, move, or restyle them — and no future revision will ever include them.`,
+              drifted.length > 0 &&
+                `${drifted.length} tracked node(s) carry raw edits. These are LOST as soon as any revision touches that node, even for an unrelated prop: upsert re-asserts every property.`,
+              'To keep the repairs permanent, express them in the schema. To keep iterating without losing them, stay on derive_screen/figma_execute.',
+            ]
+              .filter(Boolean)
+              .join(' '),
     };
   },
 
