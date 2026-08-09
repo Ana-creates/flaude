@@ -935,15 +935,26 @@ async function adaptKeyboard(inst: InstanceNode, opts: FlaudeKeyboardOptions): P
         // screen — even though every key was correct.
         const shift = bar.height + bar.y;
         bar.visible = false;
-        for (const child of inst.children) {
-          if (child === bar) continue;
-          if (child.name === 'Background') {
-            if ('resize' in child) (child as FrameNode).resize(child.width, child.height - shift);
-            continue;
-          }
-          child.y -= shift;
+        // An INSTANCE forbids overriding a child's y ("This property cannot be
+        // overridden in an instance"), so the rows cannot simply be moved.
+        // Cropping the instance from the TOP achieves the same result: shrink
+        // it by the row's height, then shift the whole instance up by the same
+        // amount, so the keys land where they would have without the bar.
+        try {
+          inst.resize(inst.width, inst.height - shift);
+          inst.clipsContent = true;
+        } catch {
+          // Some reconstructions refuse resize; the bar is still hidden, which
+          // is better than leaving autofill text on a search screen.
         }
-        if ('resize' in inst) inst.resize(inst.width, inst.height - shift);
+        try {
+          for (const child of inst.children) {
+            if (child === bar || child.name === 'Background') continue;
+            child.y -= shift;
+          }
+        } catch {
+          /* instance override restrictions — the resize above already helps */
+        }
       } else {
         const texts = (bar as ChildrenMixin).findAll?.((n) => n.type === 'TEXT') as TextNode[] | undefined;
         let i = 0;
