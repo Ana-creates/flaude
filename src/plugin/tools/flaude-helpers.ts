@@ -889,6 +889,14 @@ export interface FlaudeKeyboardOptions {
   /** Return-key label: 'return' | 'search' | 'go' | 'send' | 'done' | 'Join' ... */
   returnLabel?: string;
   /**
+   * Absolute y (in the PARENT's coordinates) where the first row of KEYS should
+   * sit. The bundle's frame includes a suggestion bar and an emoji/mic row, so
+   * aligning the frame's top or bottom to a measured keyboard region puts every
+   * key tens of pixels out. Aligning the key grid is what actually matters, and
+   * is what `measure_element` gives you when you measure the top key row.
+   */
+  keysTopAt?: number;
+  /**
    * Tint the return key (iOS colours it blue when it is the primary action, e.g.
    * a search field). Hex string.
    */
@@ -933,28 +941,15 @@ async function adaptKeyboard(inst: InstanceNode, opts: FlaudeKeyboardOptions): P
         // much too tall. Measured on a search screen, that misalignment was a
         // 30% mismatch band across the bottom third — the worst region on the
         // screen — even though every key was correct.
-        const shift = bar.height + bar.y;
+        // Hide the row only. Two stronger approaches were tried and measured:
+        // shifting the other rows up throws ("This property cannot be
+        // overridden in an instance"), and cropping the instance from the top
+        // clips the bottom key rows and made the diff far worse (6.8% -> 13.5%).
+        // A component instance simply cannot be re-laid-out from outside.
+        //
+        // What remains useful is removing the wrong autofill text, and letting
+        // the caller align the KEY GRID rather than the frame — see keysTopAt.
         bar.visible = false;
-        // An INSTANCE forbids overriding a child's y ("This property cannot be
-        // overridden in an instance"), so the rows cannot simply be moved.
-        // Cropping the instance from the TOP achieves the same result: shrink
-        // it by the row's height, then shift the whole instance up by the same
-        // amount, so the keys land where they would have without the bar.
-        try {
-          inst.resize(inst.width, inst.height - shift);
-          inst.clipsContent = true;
-        } catch {
-          // Some reconstructions refuse resize; the bar is still hidden, which
-          // is better than leaving autofill text on a search screen.
-        }
-        try {
-          for (const child of inst.children) {
-            if (child === bar || child.name === 'Background') continue;
-            child.y -= shift;
-          }
-        } catch {
-          /* instance override restrictions — the resize above already helps */
-        }
       } else {
         const texts = (bar as ChildrenMixin).findAll?.((n) => n.type === 'TEXT') as TextNode[] | undefined;
         let i = 0;
@@ -1013,6 +1008,10 @@ export async function flaudeKeyboard(opts: FlaudeKeyboardOptions = {}): Promise<
 
   const inst = master.createInstance();
   await adaptKeyboard(inst, opts);
+  if (typeof opts.keysTopAt === 'number') {
+    const keys = inst.findOne((n) => n.name === 'Keys');
+    if (keys) inst.y = opts.keysTopAt - keys.y;
+  }
   return inst;
 }
 
