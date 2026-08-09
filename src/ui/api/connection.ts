@@ -15,7 +15,13 @@ import { MCP_HOST } from '../mcp/host';
  */
 export function hostedSseUrl(license: License | null): string {
   if (license?.mcpToken) {
-    return `https://${MCP_HOST}/sse?token=${encodeURIComponent(license.mcpToken)}`;
+    // PATH, not query string. Claude Desktop's "add custom connector" flow
+    // probes the endpoint without the query string, so `?token=...` was
+    // answered by the bare `/sse` — a 401 — which Desktop reads as "this
+    // server uses OAuth". It then fails with "Couldn't register with the
+    // sign-in service" without ever trying the credential the user pasted.
+    // In the path there is nothing to drop and no 401 to misread.
+    return `https://${MCP_HOST}/t/${encodeURIComponent(license.mcpToken)}/sse`;
   }
   if (license?.email) {
     return `https://${MCP_HOST}/sse?email=${encodeURIComponent(license.email)}`;
