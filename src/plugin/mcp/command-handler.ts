@@ -154,6 +154,8 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
       parentNodeId?: string;
       targetNodeId?: string;
       cornerRadius?: number;
+      x?: number;
+      y?: number;
     }>;
     if (!Array.isArray(crops) || crops.length === 0) {
       throw new Error('`crops` must be a non-empty array');
@@ -180,6 +182,12 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
       rect.resize(Math.max(1, c.w), Math.max(1, c.h));
       rect.fills = [paint];
       if (typeof c.cornerRadius === 'number') rect.cornerRadius = c.cornerRadius;
+      // Default the new node to the coordinates the region was cut FROM. When
+      // you crop a reference you are reproducing that reference, so the region's
+      // own position is the only sensible default — landing every crop at 0,0
+      // stacks them in the corner and forces a second call just to move them.
+      if (typeof c.x === 'number') rect.x = c.x;
+      if (typeof c.y === 'number') rect.y = c.y;
       let parent: BaseNode | null = null;
       if (c.parentNodeId) parent = await figma.getNodeByIdAsync(c.parentNodeId);
       if (parent && 'appendChild' in parent) {
