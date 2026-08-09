@@ -886,6 +886,13 @@ export interface FlaudeKeyboardOptions {
   suggestions?: string[] | false;
   /** Bottom-left modifier label. Real keyboards show "123"; the capture shows "ABC". */
   switchLabel?: string;
+  /**
+   * Bottom-row layout. The bundle was captured on an EMAIL field, so its space
+   * bar is split into `space | @ | .` — wrong on every other screen, and
+   * visually obvious. 'text' merges those back into one full-width space bar.
+   * Default 'text', because email fields are the rare case.
+   */
+  layout?: 'text' | 'email';
   /** Return-key label: 'return' | 'search' | 'go' | 'send' | 'done' | 'Join' ... */
   returnLabel?: string;
   /**
@@ -958,6 +965,27 @@ async function adaptKeyboard(inst: InstanceNode, opts: FlaudeKeyboardOptions): P
           if (t.characters.length <= 2) continue;
           await setText(t, opts.suggestions[i] ?? '');
           i++;
+        }
+      }
+    }
+  }
+
+  // Merge the split email space bar back into one key.
+  if ((opts.layout ?? 'text') === 'text') {
+    const space = inst.findOne((n) => n.name === 'Space' && 'children' in n) as FrameNode | null;
+    if (space && 'children' in space) {
+      const kids = space.children as readonly SceneNode[];
+      const main = kids.find((k) => k.name === 'Space');
+      const extras = kids.filter((k) => k.name === '@' || k.name === '.');
+      if (main && extras.length > 0) {
+        // Width IS settable on an instance child even though y is not, so the
+        // main key can absorb the space the @ and . keys vacate.
+        const right = Math.max(...extras.map((e) => e.x + e.width));
+        for (const e of extras) e.visible = false;
+        try {
+          if ('resize' in main) (main as FrameNode).resize(right - main.x, main.height);
+        } catch {
+          /* if the width is locked, a hidden @/. is still much closer */
         }
       }
     }
