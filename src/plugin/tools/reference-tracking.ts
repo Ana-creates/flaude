@@ -589,7 +589,19 @@ export function checkIosFont(page: PageNode): IosFontFinding[] {
         rule: 'ios-screen-wrong-font',
         builtNodeId: child.id,
         builtNodeName: child.name,
-        message: `\u26a0\ufe0f WRONG FONT \u2014 "${child.name}" is an iOS screen but ${nonSystem}/${texts.length} text nodes use a non-system font (e.g. Inter). iOS references render SF Pro, leaving a permanent ~5-6% pixel-diff floor and text that reads subtly off. Rebuild text in "SF Pro Display"/"SF Pro Text" (flaude.row defaults to it now). Keep brand wordmarks as-is.`,
+        // This rule used to assert that switching to SF Pro removed a "~5-6%
+        // pixel-diff floor", and told the agent to rebuild every text node.
+        // Measured on three finished screens (dark iOS settings, light iOS
+        // profile, custom-font marketplace) the swap moved the diff by
+        // -0.03, +0.15 and +0.04 points — mean +0.05, i.e. very slightly
+        // WORSE. Figma's SF Pro does not reproduce Apple's own rasterisation,
+        // and Inter is metrically close enough that the difference is noise.
+        //
+        // So the finding stays (matching the platform's real typeface is a
+        // legitimate craft point) but the false quantitative promise is gone,
+        // and it no longer demands a rebuild it cannot justify. A rule that
+        // costs real work must be honest about what that work buys.
+        message: `"${child.name}" is an iOS screen but ${nonSystem}/${texts.length} text nodes use a non-system font (e.g. Inter). iOS renders SF Pro, so matching it is the more faithful choice for a screen you intend to hand off. NOTE, measured: switching Inter -> "SF Pro" changes the pixel diff by about +/-0.1 points, i.e. NOT measurably better. Do NOT rebuild working text hoping to gain fidelity \u2014 spend the effort on layout and colour instead. Worth switching only when the typeface itself matters to the deliverable.`,
       });
     }
   }
