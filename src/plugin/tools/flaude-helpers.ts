@@ -46,13 +46,49 @@ function getOrCreateIconsPage(): PageNode {
   return page;
 }
 
+/**
+ * Reduce a concept name to the thing it actually depicts.
+ *
+ * `chevron-right`, `chevron-right-thin` and `chevron-right-thin2` are one icon
+ * with three names. Must stay in sync with the equivalent normaliser in
+ * structural-lint's `near-duplicate-icon-masters`, which REPORTS this defect —
+ * here we PREVENT it.
+ */
+function iconRoot(concept: string): string {
+  return concept
+    .toLowerCase()
+    .replace(/^(ios|app|kb|ui)-/, '')
+    .replace(/-(thin|thick|bold|light|filled|outline|circle|square|alt|small|large|solid)\d*$/g, '')
+    .replace(/\d+$/, '');
+}
+
 async function findIconComponent(concept: string): Promise<ComponentNode | null> {
   // Dynamic-page documents (large files with many pages) require all pages
   // to be loaded before a root-wide findAllWithCriteria scan is allowed.
   await figma.loadAllPagesAsync();
   const matches = figma.root.findAllWithCriteria({ types: ['COMPONENT'] });
   const prefix = `${concept} · `;
-  return (matches.find((c) => c.name.startsWith(prefix)) as ComponentNode | undefined) ?? null;
+  const exact = matches.find((c) => c.name.startsWith(prefix)) as ComponentNode | undefined;
+  if (exact) return exact;
+
+  // No exact master. Before seeding a NEW one, check whether this concept is
+  // just a renamed twin of a master that already exists — "chevron-right-thin"
+  // when "chevron-right" is already in the file.
+  //
+  // Detecting this after the fact (near-duplicate-icon-masters) was not enough:
+  // by the time the lint fires the junk master exists, is instanced across the
+  // file, and cleaning it up is manual. Reusing the existing master instead
+  // makes the defect unreachable, and is what the caller wanted anyway — they
+  // asked for a chevron.
+  const root = iconRoot(concept);
+  if (root.length >= 3) {
+    const twin = matches.find((c) => {
+      const name = c.name.split(' · ')[0].trim();
+      return name !== concept && iconRoot(name) === root;
+    }) as ComponentNode | undefined;
+    if (twin) return twin;
+  }
+  return null;
 }
 
 /**
