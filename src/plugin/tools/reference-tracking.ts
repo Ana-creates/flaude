@@ -463,7 +463,7 @@ export function checkBuiltFromMemory(page: PageNode): BuiltFromMemoryFinding[] {
         builtNodeName: child.name,
         refNodeId: ref.id,
         refNodeName: ref.name,
-        message: `\u26a0\ufe0f REFERENCE NOT MEASURED \u2014 "${ref.name}" has never been run through analyze_reference, so "built from memory" (a build far sparser than the reference) can't be caught and crops are being eyeballed. Call analyze_reference({ refNodeId: "${ref.id}" }) \u2014 it returns measured crop boxes and stamps the reference's content-region count for this check.`,
+        message: `⚠️ REFERENCE NOT MEASURED — "${ref.name}" has never been measured, so "built from memory" (a build far sparser than the reference) can't be caught and crops are being eyeballed. Call prepare_screen({ refNodeId: "${ref.id}", screenName, elements }) — it snaps your rough boxes to exact geometry and stamps the reference's element count for this check.`,
       });
       continue;
     }

@@ -400,7 +400,7 @@ export function runStructuralLint(root: BaseNode, pageHasRefFrames: boolean): Li
           rule: 'hand-drawn-icon',
           nodeId: sceneNode.id,
           nodeName: sceneNode.name,
-          message: `Icon-sized ${node.type.toLowerCase()} "${sceneNode.name}" (${Math.round(w)}x${Math.round(h)}) is loose vector art, not a component instance. Reuse a premade concept via flaude.icon(concept) — call get_core_icons to see the premade set; never redraw one. If it's a genuinely new concept, still seed it as a component via flaude.icon(concept, { svg, name }) so it's reusable — don't leave a hand-drawn one-off loose on the screen.`,
+          message: `Icon-sized ${node.type.toLowerCase()} "${sceneNode.name}" (${Math.round(w)}x${Math.round(h)}) is loose vector art, not a component instance. Reuse a premade concept via flaude.icon(concept) — call resolve_icon({ concepts: [...] }) for real artwork; never redraw one. If it's a genuinely new concept, still seed it as a component via flaude.icon(concept, { svg, name }) so it's reusable — don't leave a hand-drawn one-off loose on the screen.`,
         });
       }
 
@@ -1310,7 +1310,7 @@ export interface CompactLintGroup {
  * Collapse repeated findings so each rule's guidance is transmitted once.
  *
  * Why: every rule's message ends in the same paragraph of advice ("Reuse a
- * premade concept via flaude.icon(concept) — call get_core_icons ..."). With 11
+ * premade concept via flaude.icon(concept) — call resolve_icon ..."). With 11
  * hand-drawn-icon findings that identical 336-character tail went over the wire
  * 11 times: ~3.7KB of which ~3.4KB was duplication, while the node-specific
  * part was 33 characters. Measured on a real file, `_lint` was 94% of the
