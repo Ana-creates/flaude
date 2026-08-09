@@ -17,6 +17,9 @@ import { MCP_HOST } from './host';
 const LOCAL_WS_URL = 'ws://localhost:9876';
 const HOSTED_WS_URL = `wss://${MCP_HOST}/plugin`;
 const RECONNECT_INTERVAL = 3000;
+/** How often to probe the socket, and how long to wait for the reply. */
+const HEARTBEAT_INTERVAL = 20_000;
+const HEARTBEAT_TIMEOUT = 10_000;
 /**
  * Retry ceiling, in milliseconds between attempts.
  *
@@ -59,6 +62,20 @@ class MCPWebSocketClient {
   private ws: WebSocket | null = null;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * HEARTBEAT. A browser WebSocket exposes no protocol-level ping/pong, so a
+   * socket that dies WITHOUT firing `onclose` — a server restart behind a
+   * proxy, a sleeping laptop, a wifi handover — leaves this client believing it
+   * is connected forever. Observed: the plugin showed a green "Connected to
+   * Claude" lamp for over an hour while the server had no socket at all, and
+   * every tool call failed with "plugin not connected". The user is told the
+   * opposite of the truth, which is worse than an error.
+   *
+   * An application-level ping is the only liveness signal the client can
+   * actually observe, so it is the only thing that can drive its status.
+   */
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private pongDeadline: ReturnType<typeof setTimeout> | null = null;
   private pendingRequests = new Map<string, {
     resolve: (value: unknown) => void;
     reject: (error: Error) => void;
@@ -169,11 +186,19 @@ class MCPWebSocketClient {
         console.log('[MCP Client] WebSocket connected, sending authentication...');
         // Send authentication immediately on connect
         this.sendAuth();
+        this.startHeartbeat();
       };
 
       this.ws.onmessage = (event) => {
         try {
           const message = JSON.parse(event.data);
+
+          // Any traffic proves the socket is alive, not just a pong: a busy
+          // session should never be torn down for missing a heartbeat while
+          // it was mid-build.
+          this.clearPongDeadline();
+
+          if (message.type === 'pong') return;
 
           // Handle authentication result
           if (message.type === 'auth_result') {
@@ -200,6 +225,7 @@ class MCPWebSocketClient {
 
       this.ws.onclose = () => {
         console.log('[MCP Client] Disconnected from MCP server');
+        this.stopHeartbeat();
         this.isAuthenticated = false;
         this.rejectPendingRequests('Connection lost');
         this.notifyStatus('disconnected');
@@ -264,6 +290,7 @@ class MCPWebSocketClient {
 
   disconnect() {
     this.isManuallyDisconnected = true;
+    this.stopHeartbeat();
     // A pending retry would otherwise reconnect seconds after a deliberate
     // disconnect, which reads as the toggle not working.
     if (this.reconnectTimer) {
@@ -274,6 +301,45 @@ class MCPWebSocketClient {
     this.ws = null;
     this.rejectPendingRequests('Disconnected');
     this.notifyStatus('disconnected');
+  }
+
+  private clearPongDeadline(): void {
+    if (this.pongDeadline) {
+      clearTimeout(this.pongDeadline);
+      this.pongDeadline = null;
+    }
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.clearPongDeadline();
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      // One outstanding probe at a time.
+      if (this.pongDeadline) return;
+      try {
+        this.ws.send(JSON.stringify({ type: 'ping' }));
+      } catch {
+        this.ws.close();
+        return;
+      }
+      this.pongDeadline = setTimeout(() => {
+        this.pongDeadline = null;
+        // Silence past the deadline means the socket is dead even though the
+        // browser still calls it OPEN. close() fires onclose, which runs the
+        // existing reconnect path — no second recovery mechanism to keep in
+        // sync with the first.
+        console.warn('[MCP Client] Heartbeat timed out — socket is dead; reconnecting');
+        try { this.ws?.close(); } catch { /* already gone */ }
+      }, HEARTBEAT_TIMEOUT);
+    }, HEARTBEAT_INTERVAL);
   }
 
   private rejectPendingRequests(reason: string) {
