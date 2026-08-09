@@ -923,16 +923,36 @@ async function adaptKeyboard(inst: InstanceNode, opts: FlaudeKeyboardOptions): P
   };
 
   if (opts.suggestions !== undefined) {
-    const bar = inst.findOne((n) => n.name === 'Suggestion');
+    const bar = inst.findOne((n) => n.name === 'Suggestion') as SceneNode | null;
     if (bar) {
-      const texts = (bar as ChildrenMixin).findAll?.((n) => n.type === 'TEXT') as TextNode[] | undefined;
-      const words = opts.suggestions === false ? [] : opts.suggestions;
-      let i = 0;
-      for (const t of texts ?? []) {
-        // Leave the trailing glyph key (a symbol, not a word) alone.
-        if (t.characters.length <= 2) continue;
-        await setText(t, words[i] ?? '');
-        i++;
+      if (opts.suggestions === false) {
+        // RECLAIM the row's height, don't just hide it.
+        //
+        // Merely setting visible=false leaves the 33px gap, so every key row
+        // sits 33px lower than the reference and the whole keyboard is that
+        // much too tall. Measured on a search screen, that misalignment was a
+        // 30% mismatch band across the bottom third — the worst region on the
+        // screen — even though every key was correct.
+        const shift = bar.height + bar.y;
+        bar.visible = false;
+        for (const child of inst.children) {
+          if (child === bar) continue;
+          if (child.name === 'Background') {
+            if ('resize' in child) (child as FrameNode).resize(child.width, child.height - shift);
+            continue;
+          }
+          child.y -= shift;
+        }
+        if ('resize' in inst) inst.resize(inst.width, inst.height - shift);
+      } else {
+        const texts = (bar as ChildrenMixin).findAll?.((n) => n.type === 'TEXT') as TextNode[] | undefined;
+        let i = 0;
+        for (const t of texts ?? []) {
+          // Leave the trailing glyph key (a symbol, not a word) alone.
+          if (t.characters.length <= 2) continue;
+          await setText(t, opts.suggestions[i] ?? '');
+          i++;
+        }
       }
     }
   }
