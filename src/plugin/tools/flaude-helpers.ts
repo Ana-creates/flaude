@@ -876,6 +876,23 @@ function getOrCreateKeyboardPage(): PageNode {
 export interface FlaudeKeyboardOptions {
   /** Default: 'Light'. Use 'Dark' on dark-background screens. */
   mode?: 'Light' | 'Dark';
+  /**
+   * Suggestion-bar contents. The bundled export was captured in a PASSWORD
+   * AUTOFILL context, so out of the box every keyboard says "password for this
+   * website — Passwords" and an iCloud address. On a search or chat screen that
+   * is simply wrong text, and it is wrong in the most visible strip of the
+   * component. Pass words to show, or `false` to blank the bar.
+   */
+  suggestions?: string[] | false;
+  /** Bottom-left modifier label. Real keyboards show "123"; the capture shows "ABC". */
+  switchLabel?: string;
+  /** Return-key label: 'return' | 'search' | 'go' | 'send' | 'done' | 'Join' ... */
+  returnLabel?: string;
+  /**
+   * Tint the return key (iOS colours it blue when it is the primary action, e.g.
+   * a search field). Hex string.
+   */
+  returnFill?: string;
 }
 
 /**
@@ -885,6 +902,72 @@ export interface FlaudeKeyboardOptions {
  * file: searches the current file first, and seeds a real reconstructed
  * component (once, idempotently) from the bundled export if missing.
  */
+/**
+ * Adapt the bundled keyboard to the screen it is actually on.
+ *
+ * The bundle is one real capture, which means it carries that capture's
+ * CONTEXT: an autofill suggestion bar and an email-style bottom row. Measured
+ * on a Notion search screen, the un-adapted keyboard left a 30% mismatch band —
+ * the single worst region on the screen — purely from wrong strings in the
+ * suggestion bar and bottom row.
+ *
+ * Patching the instance is the right layer: callers get a keyboard that matches
+ * their screen without anyone hand-drawing keys, and the artwork stays real.
+ */
+async function adaptKeyboard(inst: InstanceNode, opts: FlaudeKeyboardOptions): Promise<void> {
+  const setText = async (node: TextNode, value: string) => {
+    const fn = node.fontName;
+    if (fn === figma.mixed) return;
+    await figma.loadFontAsync(fn as FontName);
+    node.characters = value;
+  };
+
+  if (opts.suggestions !== undefined) {
+    const bar = inst.findOne((n) => n.name === 'Suggestion');
+    if (bar) {
+      const texts = (bar as ChildrenMixin).findAll?.((n) => n.type === 'TEXT') as TextNode[] | undefined;
+      const words = opts.suggestions === false ? [] : opts.suggestions;
+      let i = 0;
+      for (const t of texts ?? []) {
+        // Leave the trailing glyph key (a symbol, not a word) alone.
+        if (t.characters.length <= 2) continue;
+        await setText(t, words[i] ?? '');
+        i++;
+      }
+    }
+  }
+
+  if (opts.switchLabel) {
+    const sw = inst.findOne((n) => n.name === 'Keyboard Switch');
+    const t = sw && 'findOne' in sw ? ((sw as ChildrenMixin).findOne?.((n) => n.type === 'TEXT') as TextNode | null) : null;
+    if (t) await setText(t, opts.switchLabel);
+  }
+
+  const ret = inst.findOne((n) => n.name === 'Return');
+  if (ret) {
+    if (opts.returnLabel) {
+      const t = (ret as ChildrenMixin).findOne?.((n) => n.type === 'TEXT') as TextNode | null;
+      if (t) await setText(t, opts.returnLabel);
+    }
+    if (opts.returnFill) {
+      const hex = opts.returnFill.replace('#', '');
+      const color: RGB = {
+        r: parseInt(hex.slice(0, 2), 16) / 255,
+        g: parseInt(hex.slice(2, 4), 16) / 255,
+        b: parseInt(hex.slice(4, 6), 16) / 255,
+      };
+      for (const n of [ret, ...((ret as ChildrenMixin).findAll?.(() => true) ?? [])] as SceneNode[]) {
+        if (n.type === 'TEXT') continue;
+        if ('fills' in n && Array.isArray(n.fills) && n.fills.length > 0) {
+          (n as GeometryMixin).fills = n.fills.map((f) => (f.type === 'SOLID' ? { ...f, color } : f));
+        }
+      }
+      const t = (ret as ChildrenMixin).findOne?.((n) => n.type === 'TEXT') as TextNode | null;
+      if (t) t.fills = [{ type: 'SOLID', color: { r: 1, g: 1, b: 1 } }];
+    }
+  }
+}
+
 export async function flaudeKeyboard(opts: FlaudeKeyboardOptions = {}): Promise<InstanceNode> {
   const mode = opts.mode ?? 'Light';
   const name = mode === 'Dark' ? KEYBOARD_DARK_NAME : KEYBOARD_LIGHT_NAME;
@@ -897,7 +980,9 @@ export async function flaudeKeyboard(opts: FlaudeKeyboardOptions = {}): Promise<
     master.name = name;
   }
 
-  return master.createInstance();
+  const inst = master.createInstance();
+  await adaptKeyboard(inst, opts);
+  return inst;
 }
 
 /**
