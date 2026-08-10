@@ -200,6 +200,102 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
     return { placed: out.length, nodes: out };
   },
 
+  // FLATTEN A SCREEN INTO COMPARABLE FACTS.
+  //
+  // Feeds the restyle check: same tree walked before and after, so a diff can
+  // tell "recoloured" from "rebuilt". Positions are relative to the SCREEN
+  // root, not each node's parent, so two trees compare on equal terms even if
+  // an intermediate frame moved.
+  //
+  // Paths are INDEX TRAILS ("0/2/1"), not names, because a rebrand legitimately
+  // renames layers and a name-keyed diff would then report every node as
+  // deleted-and-added.
+  node_facts: async (params) => {
+    const nodeId = params.nodeId as string;
+    if (!nodeId) throw new Error('`nodeId` is required');
+    await figma.currentPage.loadAsync();
+    const root = await figma.getNodeByIdAsync(nodeId);
+    if (!root || !('children' in root)) {
+      throw new Error(`Node not found or has no children: ${nodeId}`);
+    }
+    const rootBox = (root as FrameNode).absoluteBoundingBox;
+    const ox = rootBox?.x ?? 0;
+    const oy = rootBox?.y ?? 0;
+
+    const hex = (c: RGB) =>
+      '#' +
+      [c.r, c.g, c.b]
+        .map((v) => Math.round(v * 255).toString(16).padStart(2, '0'))
+        .join('')
+        .toUpperCase();
+
+    const solidOf = (paints: readonly Paint[] | typeof figma.mixed): string | undefined => {
+      if (paints === figma.mixed || !Array.isArray(paints)) return undefined;
+      const p = paints.find((x) => x.type === 'SOLID' && x.visible !== false) as SolidPaint | undefined;
+      return p ? hex(p.color) : undefined;
+    };
+
+    // WCAG relative luminance + contrast, so the check can enforce that a
+    // readable source stays readable.
+    const lin = (v: number) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+    const lum = (h: string) => {
+      const n = parseInt(h.slice(1), 16);
+      const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => lin(v / 255));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (a: string, b: string) => {
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+      return (x + 0.05) / (y + 0.05);
+    };
+
+    const out: Array<Record<string, unknown>> = [];
+    const visit = (n: SceneNode, path: string, inheritedBg: string | undefined) => {
+      const box = n.absoluteBoundingBox;
+      const fill = 'fills' in n ? solidOf(n.fills as readonly Paint[]) : undefined;
+      const stroke = 'strokes' in n ? solidOf(n.strokes as readonly Paint[]) : undefined;
+      const radius =
+        'cornerRadius' in n && typeof n.cornerRadius === 'number' ? n.cornerRadius : undefined;
+
+      const rec: Record<string, unknown> = {
+        path,
+        type: n.type,
+        name: n.name,
+        x: box ? Math.round((box.x - ox) * 10) / 10 : 0,
+        y: box ? Math.round((box.y - oy) * 10) / 10 : 0,
+        w: box ? Math.round(box.width * 10) / 10 : 0,
+        h: box ? Math.round(box.height * 10) / 10 : 0,
+      };
+      if (fill) rec.fill = fill;
+      if (stroke) rec.stroke = stroke;
+      if (radius !== undefined) rec.radius = radius;
+
+      if (n.type === 'TEXT') {
+        const t = n as TextNode;
+        rec.text = t.characters;
+        if (t.fontName !== figma.mixed) {
+          rec.fontFamily = (t.fontName as FontName).family;
+          rec.fontStyle = (t.fontName as FontName).style;
+        }
+        if (t.fontSize !== figma.mixed) rec.fontSize = t.fontSize as number;
+        // Contrast against the nearest ancestor that actually paints something.
+        const ink = fill;
+        if (ink && inheritedBg) rec.contrast = Math.round(contrast(ink, inheritedBg) * 10) / 10;
+      }
+
+      out.push(rec);
+
+      if ('children' in n && n.type !== 'INSTANCE') {
+        const bg = fill ?? inheritedBg;
+        (n.children as readonly SceneNode[]).forEach((c, i) => visit(c, `${path}/${i}`, bg));
+      }
+    };
+
+    const rootFill = 'fills' in root ? solidOf((root as FrameNode).fills as readonly Paint[]) : undefined;
+    (root as FrameNode).children.forEach((c, i) => visit(c, String(i), rootFill));
+
+    return { nodeId, count: out.length, nodes: out };
+  },
+
   screen_schema_state: async (params) => {
     const nodeId = params.nodeId as string;
     if (!nodeId) throw new Error('`nodeId` is required');
