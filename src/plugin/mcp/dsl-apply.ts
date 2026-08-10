@@ -31,6 +31,12 @@ const DEVICES: Record<string, { w: number; h: number }> = {
   "iphone-15": { w: 393, h: 852 },
   "iphone-15-pro-max": { w: 430, h: 932 },
   "iphone-se": { w: 375, h: 667 },
+  // Social post canvases — flat cards, not phone screens. Must stay in sync
+  // with DEVICES in flaude-pro-mcp/src/dsl/layout-dsl-validator.ts, or the
+  // server accepts a device this applier silently renders at iPhone size.
+  "post-instagram": { w: 1080, h: 1440 },
+  "post-square": { w: 1080, h: 1080 },
+  "post-linkedin": { w: 1200, h: 1200 },
 };
 
 interface TypeStyle { family: string; style: string; size: number; lineHeight: number }
@@ -203,7 +209,9 @@ async function applyScreenOp(op: Extract<Op, { op: "screen" }>): Promise<ApplyCt
   // is owned solely by positionChrome(), which runs as the final build step
   // after all children are placed — so reflow can't knock chrome out of place
   // and the placement math lives in exactly ONE spot.
-  const chrome = (op as any).chrome ?? {};
+  // Post canvases are flat cards: never draw iOS chrome on them, whatever the
+  // op says (the server also rejects explicit chrome on post-* devices).
+  const chrome = op.device.startsWith("post-") ? {} : ((op as any).chrome ?? {});
   const ensureChrome = async (
     dslId: string,
     want: boolean,
