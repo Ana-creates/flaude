@@ -235,6 +235,32 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
       return p ? hex(p.color) : undefined;
     };
 
+    /**
+     * The colours a surface actually presents, INCLUDING gradients.
+     *
+     * Reading only solid fills treats a gradient-filled button as transparent,
+     * so contrast gets measured against whatever is behind it. Observed on a
+     * real rebrand: white text on a cyan-to-blue gradient CTA was reported as
+     * 1.1:1 against the page and flagged as unreadable, when it is fine.
+     *
+     * Gradients are precisely what a rebrand introduces, so a check that cannot
+     * see them fails exactly when it is needed. Every stop is returned and the
+     * WORST contrast wins — text must be legible over the whole sweep, not just
+     * the flattering end.
+     */
+    const surfaceColors = (paints: readonly Paint[] | typeof figma.mixed): string[] => {
+      if (paints === figma.mixed || !Array.isArray(paints)) return [];
+      const out: string[] = [];
+      for (const p of paints) {
+        if (p.visible === false) continue;
+        if (p.type === 'SOLID') out.push(hex(p.color));
+        else if (p.type.startsWith('GRADIENT')) {
+          for (const st of (p as GradientPaint).gradientStops) out.push(hex(st.color));
+        }
+      }
+      return out;
+    };
+
     // WCAG relative luminance + contrast, so the check can enforce that a
     // readable source stays readable.
     const lin = (v: number) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
@@ -249,7 +275,7 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
     };
 
     const out: Array<Record<string, unknown>> = [];
-    const visit = (n: SceneNode, path: string, inheritedBg: string | undefined) => {
+    const visit = (n: SceneNode, path: string, inheritedBg: string[]) => {
       const box = n.absoluteBoundingBox;
       const fill = 'fills' in n ? solidOf(n.fills as readonly Paint[]) : undefined;
       const stroke = 'strokes' in n ? solidOf(n.strokes as readonly Paint[]) : undefined;
@@ -277,21 +303,25 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
           rec.fontStyle = (t.fontName as FontName).style;
         }
         if (t.fontSize !== figma.mixed) rec.fontSize = t.fontSize as number;
-        // Contrast against the nearest ancestor that actually paints something.
+        // Worst contrast across every colour the backdrop presents.
         const ink = fill;
-        if (ink && inheritedBg) rec.contrast = Math.round(contrast(ink, inheritedBg) * 10) / 10;
+        if (ink && inheritedBg.length > 0) {
+          const worst = Math.min(...inheritedBg.map((bg) => contrast(ink, bg)));
+          rec.contrast = Math.round(worst * 10) / 10;
+        }
       }
 
       out.push(rec);
 
-      if ('children' in n && n.type !== 'INSTANCE') {
-        const bg = fill ?? inheritedBg;
+      if ('children' in n) {
+        const own = 'fills' in n ? surfaceColors(n.fills as readonly Paint[]) : [];
+        const bg = own.length > 0 ? own : inheritedBg;
         (n.children as readonly SceneNode[]).forEach((c, i) => visit(c, `${path}/${i}`, bg));
       }
     };
 
-    const rootFill = 'fills' in root ? solidOf((root as FrameNode).fills as readonly Paint[]) : undefined;
-    (root as FrameNode).children.forEach((c, i) => visit(c, String(i), rootFill));
+    const rootBg = 'fills' in root ? surfaceColors((root as FrameNode).fills as readonly Paint[]) : [];
+    (root as FrameNode).children.forEach((c, i) => visit(c, String(i), rootBg));
 
     return { nodeId, count: out.length, nodes: out };
   },
